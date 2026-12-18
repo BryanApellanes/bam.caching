@@ -87,7 +87,7 @@ namespace Bam.Caching
         private static List<ParameterValue> Snapshot(QueryFilter? filter)
         {
             List<ParameterValue> values = new List<ParameterValue>();
-            if (filter == null)
+            if (filter is null)
             {
                 return values;
             }
