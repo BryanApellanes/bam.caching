@@ -93,7 +93,10 @@ namespace Bam.Caching
             }
             foreach (IParameterInfo parameter in filter.Parameters)
             {
-                Add(values, parameter.Value);
+                // Key on what gets bound: ParameterBuilder binds an IN list from InComparison.Values (a copy taken at
+                // construction, publicly settable), not from Value, which still holds the caller's original array.
+                object? bound = parameter is InComparison inComparison ? inComparison.Values : parameter.Value;
+                Add(values, bound);
             }
             return values;
         }
@@ -110,6 +113,12 @@ namespace Bam.Caching
                 {
                     Add(values, item);
                 }
+                return;
+            }
+            if (value is DateTime dateTime)
+            {
+                // DateTime.Equals ignores Kind, but providers bind Utc and Local differently (e.g. timestamptz).
+                values.Add(new ParameterValue(typeof(DateTime), (dateTime.Ticks, dateTime.Kind)));
                 return;
             }
             values.Add(new ParameterValue(value?.GetType(), value));

@@ -1,4 +1,4 @@
-﻿using Bam.Caching;
+using Bam.Caching;
 using Bam.Data;
 using Bam.Data.Repositories;
 using Bam.Test;
@@ -634,13 +634,78 @@ public class CachingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void KeyInListsOnTheValuesThatGetBound()
+    {
+        When.A<QueryCache<TestCacheable>>("caches an IN query whose caller reuses its array afterwards",
+            () => new QueryCache<TestCacheable>(),
+            (cache) =>
+            {
+                RecordingQuerySource source = new RecordingQuerySource();
+                object[] names = { "alice" };
+                QueryFilter reused = new QueryFilter(new InComparison("Name", names));
+                names[0] = "bob";
+                string first = Names(cache.Results(source, reused));
+                string bob = Names(cache.Results(source, new QueryFilter(new InComparison("Name", new object[] { "bob" }))));
+
+                InComparison replaced = new InComparison("Name", new object[] { "alice" });
+                QueryContext beforeReplace = new QueryContext(source, new QueryFilter(new InComparison("Name", new object[] { "alice" })));
+                replaced.Values = new object[] { "bob" };
+                bool replacedKeysOnNewValues = !new QueryContext(source, new QueryFilter(replaced)).Equals(beforeReplace);
+                return new BoundInListOutcome(first, bob, source.Queries, replacedKeysOnNewValues);
+            })
+        .TheTest
+        .ShouldPass<BoundInListOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the reused filter returns the rows it bound (alice)", outcome.First == "alice");
+            because.ItsTrue("a fresh query for bob returns Bob's rows, not the rows cached for the reused array", outcome.Bob == "bob");
+            because.ItsTrue("the bob query missed the cache", outcome.Queries == 2);
+            because.ItsTrue("replacing InComparison.Values changes the key", outcome.ReplacedKeysOnNewValues);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeyBytesAndDatesByContentAndKind()
+    {
+        When.A<RecordingQuerySource>("keys byte arrays by content and dates by ticks and kind",
+            () => new RecordingQuerySource(),
+            (source) =>
+            {
+                QueryContext bytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 2 })));
+                QueryContext sameBytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 2 })));
+                QueryContext otherBytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 3 })));
+                DateTime instant = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+                QueryContext utc = new QueryContext(source, new QueryFilter(new Comparison("At", "=", instant)));
+                QueryContext sameUtc = new QueryContext(source, new QueryFilter(new Comparison("At", "=", instant)));
+                QueryContext local = new QueryContext(source, new QueryFilter(new Comparison("At", "=", DateTime.SpecifyKind(instant, DateTimeKind.Local))));
+                return new BytesAndDatesOutcome(
+                    bytes.Equals(sameBytes) && bytes.GetHashCode() == sameBytes.GetHashCode(),
+                    bytes.Equals(otherBytes),
+                    utc.Equals(sameUtc) && utc.GetHashCode() == sameUtc.GetHashCode(),
+                    utc.Equals(local));
+            })
+        .TheTest
+        .ShouldPass<BytesAndDatesOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("equal byte arrays are the same key", outcome.SameBytesEqual);
+            because.ItsTrue("different byte arrays are different keys", !outcome.OtherBytesEqual);
+            because.ItsTrue("the same UTC instant is the same key", outcome.SameUtcEqual);
+            because.ItsTrue("the same ticks as Local is a different key", !outcome.UtcEqualsLocal);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
     private static string Names(IEnumerable<TestCacheable> rows)
     {
         return string.Join(",", rows.Select(row => row.Name));
     }
 
     /// <summary>
-    /// Answers a Name-contains query (the LIKE value arrives as %name%) from a fixed set of people and counts how often it was asked.
+    /// Answers a Name-contains query (the LIKE value arrives as %name%) or a Name IN query, binding the IN list from
+    /// InComparison.Values the way ParameterBuilder does, from a fixed set of people and counts how often it was asked.
     /// </summary>
     private sealed class RecordingQuerySource : IQueryFilterable
     {
@@ -656,7 +721,15 @@ public class CachingShould : UnitTestMenuContainer
         public IEnumerable<T> Query<T>(IQueryFilter query) where T : class, new()
         {
             Queries++;
-            string wanted = ((string)((QueryFilter)query).Parameters[0].Value!).Trim('%');
+            IParameterInfo parameter = ((QueryFilter)query).Parameters[0];
+            if (parameter is InComparison inComparison)
+            {
+                HashSet<string> bound = inComparison.Values.Select(value => (string)value).ToHashSet();
+                return People.Where(bound.Contains)
+                    .Select(name => (T)(object)new TestCacheable { Name = name, Value = name })
+                    .ToList();
+            }
+            string wanted = ((string)parameter.Value!).Trim('%');
             return People.Where(name => name.Contains(wanted, StringComparison.Ordinal))
                 .Select(name => (T)(object)new TestCacheable { Name = name, Value = name })
                 .ToList();
@@ -690,6 +763,10 @@ public class CachingShould : UnitTestMenuContainer
     private sealed record ListenerRestartOutcome(bool Indexed, bool ListenerRan, bool ListenerOnGroomerThread, bool StopFromGroomer, bool OneGroomerAfterRestart, bool RestartedGroomerEvicted, bool Stopped, int GroomersAfterStop);
 
     private sealed record SelfStopOutcome(bool Indexed, bool ListenerRan, bool StopFromGroomer, bool GroomerExited, bool StopAfterwards);
+
+    private sealed record BoundInListOutcome(string First, string Bob, int Queries, bool ReplacedKeysOnNewValues);
+
+    private sealed record BytesAndDatesOutcome(bool SameBytesEqual, bool OtherBytesEqual, bool SameUtcEqual, bool UtcEqualsLocal);
 
     private sealed record ParameterValueKeyOutcome(string Alice, string Bob, string AliceAgain, int TypedQueries, string UntypedAlice, string UntypedBob, int UntypedQueries);
 
