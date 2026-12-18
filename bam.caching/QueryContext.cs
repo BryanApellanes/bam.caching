@@ -36,6 +36,8 @@ namespace Bam.Caching
             set
             {
                 _filter = value;
+                // The text stays in the key: it carries the columns, operators and token structure, which the values
+                // alone don't (Name = @p vs Name <> @p bind the same value).
                 _filterText = value?.Parse() ?? string.Empty;
                 _parameterValues = Snapshot(value);
             }
@@ -105,8 +107,9 @@ namespace Bam.Caching
         {
             if (value is IEnumerable enumerable && value is not string)
             {
-                // Collections (IN lists, vectors, byte arrays) compare by their elements, not by reference; the
-                // count marker keeps (a, b), (c) apart from (a), (b, c).
+                // Collections (IN lists, byte arrays) compare by their elements, not by reference; the count marker
+                // keeps (a, b), (c) apart from (a), (b, c). Bam.Data.Vector is not IEnumerable: it compares through its
+                // own Equals/GetHashCode.
                 List<object?> items = enumerable.Cast<object?>().ToList();
                 values.Add(new ParameterValue(value.GetType(), items.Count));
                 foreach (object? item in items)

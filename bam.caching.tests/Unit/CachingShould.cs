@@ -698,6 +698,37 @@ public class CachingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void KeyUntypedResultsByType()
+    {
+        When.A<QueryCache>("is asked for the same filter against the same source for two types",
+            () => new QueryCache(),
+            (cache) =>
+            {
+                RecordingQuerySource source = new RecordingQuerySource();
+                QueryFilter filter = QueryFilter.Where("Name").Contains("alice");
+                string customers = Types(cache.Results(typeof(TestCacheable), source, filter));
+                string others = Types(cache.Results(typeof(OtherCacheable), source, QueryFilter.Where("Name").Contains("alice")));
+                string customersAgain = Types(cache.Results(typeof(TestCacheable), source, QueryFilter.Where("Name").Contains("alice")));
+                return new TypedKeyOutcome(customers, others, customersAgain, source.Queries);
+            })
+        .TheTest
+        .ShouldPass<TypedKeyOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the first type gets its own rows", outcome.First == nameof(TestCacheable));
+            because.ItsTrue("the second type gets its own rows, not the first type's cached rows", outcome.Second == nameof(OtherCacheable));
+            because.ItsTrue("repeating the first type returns its rows", outcome.FirstAgain == nameof(TestCacheable));
+            because.ItsTrue("each type queried the source once", outcome.Queries == 2);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string Types(IEnumerable<object> rows)
+    {
+        return string.Join(",", rows.Select(row => row.GetType().Name));
+    }
+
     private static string Names(IEnumerable<TestCacheable> rows)
     {
         return string.Join(",", rows.Select(row => row.Name));
@@ -715,6 +746,10 @@ public class CachingShould : UnitTestMenuContainer
 
         public IEnumerable<object> Query(Type pocoType, IQueryFilter query)
         {
+            if (pocoType == typeof(OtherCacheable))
+            {
+                return Query<OtherCacheable>(query);
+            }
             return Query<TestCacheable>(query);
         }
 
@@ -726,14 +761,32 @@ public class CachingShould : UnitTestMenuContainer
             {
                 HashSet<string> bound = inComparison.Values.Select(value => (string)value).ToHashSet();
                 return People.Where(bound.Contains)
-                    .Select(name => (T)(object)new TestCacheable { Name = name, Value = name })
+                    .Select(name => Row<T>(name))
                     .ToList();
             }
             string wanted = ((string)parameter.Value!).Trim('%');
             return People.Where(name => name.Contains(wanted, StringComparison.Ordinal))
-                .Select(name => (T)(object)new TestCacheable { Name = name, Value = name })
+                .Select(name => Row<T>(name))
                 .ToList();
         }
+    }
+
+    private static T Row<T>(string name) where T : class, new()
+    {
+        T row = new T();
+        if (row is TestCacheable cacheable)
+        {
+            cacheable.Name = name;
+            cacheable.Value = name;
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// A second result type, standing for another table queried with the same filter.
+    /// </summary>
+    private sealed class OtherCacheable : TestCacheable
+    {
     }
 
     private static bool WaitFor(Func<bool> condition)
@@ -763,6 +816,8 @@ public class CachingShould : UnitTestMenuContainer
     private sealed record ListenerRestartOutcome(bool Indexed, bool ListenerRan, bool ListenerOnGroomerThread, bool StopFromGroomer, bool OneGroomerAfterRestart, bool RestartedGroomerEvicted, bool Stopped, int GroomersAfterStop);
 
     private sealed record SelfStopOutcome(bool Indexed, bool ListenerRan, bool StopFromGroomer, bool GroomerExited, bool StopAfterwards);
+
+    private sealed record TypedKeyOutcome(string First, string Second, string FirstAgain, int Queries);
 
     private sealed record BoundInListOutcome(string First, string Bob, int Queries, bool ReplacedKeysOnNewValues);
 
