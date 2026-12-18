@@ -640,7 +640,7 @@ public class CachingShould : UnitTestMenuContainer
     }
 
     /// <summary>
-    /// Answers a Name-contains query from a fixed set of people and counts how often it was asked.
+    /// Answers a Name-contains query (the LIKE value arrives as %name%) from a fixed set of people and counts how often it was asked.
     /// </summary>
     private sealed class RecordingQuerySource : IQueryFilterable
     {
@@ -656,7 +656,7 @@ public class CachingShould : UnitTestMenuContainer
         public IEnumerable<T> Query<T>(IQueryFilter query) where T : class, new()
         {
             Queries++;
-            string wanted = (string)((QueryFilter)query).Parameters[0].Value!;
+            string wanted = ((string)((QueryFilter)query).Parameters[0].Value!).Trim('%');
             return People.Where(name => name.Contains(wanted, StringComparison.Ordinal))
                 .Select(name => (T)(object)new TestCacheable { Name = name, Value = name })
                 .ToList();
