@@ -1,4 +1,5 @@
-﻿using Bam.Data;
+﻿using System.Collections;
+using Bam.Data;
 using Bam.Data.Repositories;
 
 namespace Bam.Caching
@@ -18,10 +19,27 @@ namespace Bam.Caching
             DataSource = datasource;
             Filter = filter;
         }
+
+        QueryFilter _filter = null!;
+        string _filterText = string.Empty;
+        List<ParameterValue> _parameterValues = new List<ParameterValue>();
+
         /// <summary>
-        /// Gets or sets the query filter.
+        /// Gets or sets the query filter. Setting it takes a snapshot of the filter's text and of every parameter's
+        /// type and value; equality and the hash code use that snapshot, so two filters that render the same SQL
+        /// but bind different values are different keys (bam.caching#9). Changing the filter's tokens after the
+        /// context is built does not change the key: build a new context instead.
         /// </summary>
-        public QueryFilter Filter { get; set; }
+        public QueryFilter Filter
+        {
+            get => _filter;
+            set
+            {
+                _filter = value;
+                _filterText = value?.Parse() ?? string.Empty;
+                _parameterValues = Snapshot(value);
+            }
+        }
 
         /// <summary>
         /// Gets or sets the queryable data source.
@@ -45,17 +63,61 @@ namespace Bam.Caching
 
         public override bool Equals(object? obj)
         {
-            QueryContext? ctx = obj as QueryContext;
-            if(ctx != null)
+            if (obj is QueryContext ctx)
             {
-                return ctx.Filter.Equals(Filter) & ctx.DataSource.Equals(DataSource);
+                return string.Equals(ctx._filterText, _filterText, StringComparison.Ordinal)
+                    && ctx._parameterValues.SequenceEqual(_parameterValues)
+                    && Equals(ctx.DataSource, DataSource);
             }
             return false;
         }
 
         public override int GetHashCode()
         {
-            return Filter.GetHashCode() + DataSource.GetHashCode();
+            HashCode hash = new HashCode();
+            hash.Add(_filterText, StringComparer.Ordinal);
+            foreach (ParameterValue parameterValue in _parameterValues)
+            {
+                hash.Add(parameterValue);
+            }
+            hash.Add(DataSource);
+            return hash.ToHashCode();
         }
+
+        private static List<ParameterValue> Snapshot(QueryFilter? filter)
+        {
+            List<ParameterValue> values = new List<ParameterValue>();
+            if (filter == null)
+            {
+                return values;
+            }
+            foreach (IParameterInfo parameter in filter.Parameters)
+            {
+                Add(values, parameter.Value);
+            }
+            return values;
+        }
+
+        private static void Add(List<ParameterValue> values, object? value)
+        {
+            if (value is IEnumerable enumerable && value is not string)
+            {
+                // Collections (IN lists, vectors, byte arrays) compare by their elements, not by reference; the
+                // count marker keeps (a, b), (c) apart from (a), (b, c).
+                List<object?> items = enumerable.Cast<object?>().ToList();
+                values.Add(new ParameterValue(value.GetType(), items.Count));
+                foreach (object? item in items)
+                {
+                    Add(values, item);
+                }
+                return;
+            }
+            values.Add(new ParameterValue(value?.GetType(), value));
+        }
+
+        /// <summary>
+        /// One bound value in a cache key: its runtime type and the value itself, so 1 and 1L, or "1" and 1, differ.
+        /// </summary>
+        private readonly record struct ParameterValue(Type? Type, object? Value);
     }
 }
