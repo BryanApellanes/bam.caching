@@ -60,17 +60,18 @@ namespace Bam.Caching
     }
 
     /// <summary>
-    /// Caches the results of non-generic queries, keyed by <see cref="QueryContext"/>.
+    /// Caches the results of non-generic queries, keyed by the result type and the <see cref="QueryContext"/>: the same
+    /// filter against the same source for two types is two queries (two tables), so it is two entries (bam.caching#9).
     /// </summary>
     public class QueryCache
     {
-        ConcurrentDictionary<QueryContext, IEnumerable<object>> _queryResults;
+        ConcurrentDictionary<(Type Type, QueryContext Query), IEnumerable<object>> _queryResults;
         /// <summary>
         /// Initializes a new instance of the <see cref="QueryCache"/> class.
         /// </summary>
         public QueryCache()
         {
-            _queryResults = new ConcurrentDictionary<QueryContext, IEnumerable<object>>();
+            _queryResults = new ConcurrentDictionary<(Type Type, QueryContext Query), IEnumerable<object>>();
         }
 
         /// <summary>
@@ -83,7 +84,7 @@ namespace Bam.Caching
         public IEnumerable<object> Results(Type type, IQueryFilterable source, QueryFilter filter)
         {
             QueryContext queryContext = new QueryContext(source, filter);
-            if (!_queryResults.TryGetValue(queryContext, out IEnumerable<object>? results))
+            if (!_queryResults.TryGetValue((type, queryContext), out IEnumerable<object>? results))
             {
                 results = Reload(type, queryContext);
             }
@@ -122,7 +123,7 @@ namespace Bam.Caching
         {
             Reloading?.Invoke(this, new QueryCacheEventArgs { QueryContext = queryContext });
             IEnumerable<object> results = queryContext.Retrieve(type);
-            _queryResults.TryAdd(queryContext, results);
+            _queryResults.TryAdd((type, queryContext), results);
             Reloaded?.Invoke(this, new QueryCacheEventArgs { QueryContext = queryContext });
             return results;
         }

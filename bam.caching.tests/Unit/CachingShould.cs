@@ -562,6 +562,233 @@ public class CachingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void KeyQueryResultsByParameterValues()
+    {
+        When.A<QueryCache<TestCacheable>>("is asked for two queries that differ only in their values",
+            () => new QueryCache<TestCacheable>(),
+            (cache) =>
+            {
+                RecordingQuerySource source = new RecordingQuerySource();
+                string alice = Names(cache.Results(source, QueryFilter.Where("Name").Contains("alice")));
+                string bob = Names(cache.Results(source, QueryFilter.Where("Name").Contains("bob")));
+                string aliceAgain = Names(cache.Results(source, QueryFilter.Where("Name").Contains("alice")));
+                int typedQueries = source.Queries;
+
+                QueryCache untyped = new QueryCache();
+                RecordingQuerySource untypedSource = new RecordingQuerySource();
+                string untypedAlice = Names(untyped.Results(typeof(TestCacheable), untypedSource, QueryFilter.Where("Name").Contains("alice")).Cast<TestCacheable>());
+                string untypedBob = Names(untyped.Results(typeof(TestCacheable), untypedSource, QueryFilter.Where("Name").Contains("bob")).Cast<TestCacheable>());
+                return new ParameterValueKeyOutcome(alice, bob, aliceAgain, typedQueries, untypedAlice, untypedBob, untypedSource.Queries);
+            })
+        .TheTest
+        .ShouldPass<ParameterValueKeyOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the first query returns Alice's rows", outcome.Alice == "alice");
+            because.ItsTrue("a query for bob returns Bob's rows, not Alice's cached rows", outcome.Bob == "bob");
+            because.ItsTrue("repeating the alice query returns Alice's rows", outcome.AliceAgain == "alice");
+            because.ItsTrue("the repeated alice query is served from the cache", outcome.TypedQueries == 2);
+            because.ItsTrue("the untyped cache returns Alice's rows for alice", outcome.UntypedAlice == "alice");
+            because.ItsTrue("the untyped cache returns Bob's rows for bob", outcome.UntypedBob == "bob");
+            because.ItsTrue("the untyped cache queried the source for each value", outcome.UntypedQueries == 2);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void CompareQueryContextsByTypeAndValue()
+    {
+        When.A<RecordingQuerySource>("keys query contexts on filter text, bound values and source",
+            () => new RecordingQuerySource(),
+            (source) =>
+            {
+                QueryContext alice = new QueryContext(source, QueryFilter.Where("Name").Contains("alice"));
+                QueryContext aliceAgain = new QueryContext(source, QueryFilter.Where("Name").Contains("alice"));
+                QueryContext bob = new QueryContext(source, QueryFilter.Where("Name").Contains("bob"));
+                QueryContext intOne = new QueryContext(source, new QueryFilter(new Comparison("Id", "=", 1)));
+                QueryContext longOne = new QueryContext(source, new QueryFilter(new Comparison("Id", "=", 1L)));
+                QueryContext inAB = new QueryContext(source, new QueryFilter(new InComparison("Name", new object[] { "a", "b" })));
+                QueryContext inABAgain = new QueryContext(source, new QueryFilter(new InComparison("Name", new object[] { "a", "b" })));
+                QueryContext inAC = new QueryContext(source, new QueryFilter(new InComparison("Name", new object[] { "a", "c" })));
+                QueryContext otherSource = new QueryContext(new RecordingQuerySource(), QueryFilter.Where("Name").Contains("alice"));
+                return new QueryContextEqualityOutcome(
+                    alice.Equals(aliceAgain) && alice.GetHashCode() == aliceAgain.GetHashCode(),
+                    alice.Equals(bob),
+                    intOne.Equals(longOne),
+                    inAB.Equals(inABAgain) && inAB.GetHashCode() == inABAgain.GetHashCode(),
+                    inAB.Equals(inAC),
+                    alice.Equals(otherSource));
+            })
+        .TheTest
+        .ShouldPass<QueryContextEqualityOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the same filter and value on the same source is the same key", outcome.SameValueEqual);
+            because.ItsTrue("a different value is a different key", !outcome.DifferentValueEqual);
+            because.ItsTrue("1 and 1L are different keys", !outcome.IntEqualsLong);
+            because.ItsTrue("the same IN list is the same key", outcome.SameInListEqual);
+            because.ItsTrue("a different IN list is a different key", !outcome.DifferentInListEqual);
+            because.ItsTrue("another source is a different key", !outcome.OtherSourceEqual);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeyInListsOnTheValuesThatGetBound()
+    {
+        When.A<QueryCache<TestCacheable>>("caches an IN query whose caller reuses its array afterwards",
+            () => new QueryCache<TestCacheable>(),
+            (cache) =>
+            {
+                RecordingQuerySource source = new RecordingQuerySource();
+                object[] names = { "alice" };
+                QueryFilter reused = new QueryFilter(new InComparison("Name", names));
+                names[0] = "bob";
+                string first = Names(cache.Results(source, reused));
+                string bob = Names(cache.Results(source, new QueryFilter(new InComparison("Name", new object[] { "bob" }))));
+
+                InComparison replaced = new InComparison("Name", new object[] { "alice" });
+                QueryContext beforeReplace = new QueryContext(source, new QueryFilter(new InComparison("Name", new object[] { "alice" })));
+                replaced.Values = new object[] { "bob" };
+                bool replacedKeysOnNewValues = !new QueryContext(source, new QueryFilter(replaced)).Equals(beforeReplace);
+                return new BoundInListOutcome(first, bob, source.Queries, replacedKeysOnNewValues);
+            })
+        .TheTest
+        .ShouldPass<BoundInListOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the reused filter returns the rows it bound (alice)", outcome.First == "alice");
+            because.ItsTrue("a fresh query for bob returns Bob's rows, not the rows cached for the reused array", outcome.Bob == "bob");
+            because.ItsTrue("the bob query missed the cache", outcome.Queries == 2);
+            because.ItsTrue("replacing InComparison.Values changes the key", outcome.ReplacedKeysOnNewValues);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeyBytesAndDatesByContentAndKind()
+    {
+        When.A<RecordingQuerySource>("keys byte arrays by content and dates by ticks and kind",
+            () => new RecordingQuerySource(),
+            (source) =>
+            {
+                QueryContext bytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 2 })));
+                QueryContext sameBytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 2 })));
+                QueryContext otherBytes = new QueryContext(source, new QueryFilter(new Comparison("Hash", "=", new byte[] { 1, 3 })));
+                DateTime instant = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+                QueryContext utc = new QueryContext(source, new QueryFilter(new Comparison("At", "=", instant)));
+                QueryContext sameUtc = new QueryContext(source, new QueryFilter(new Comparison("At", "=", instant)));
+                QueryContext local = new QueryContext(source, new QueryFilter(new Comparison("At", "=", DateTime.SpecifyKind(instant, DateTimeKind.Local))));
+                return new BytesAndDatesOutcome(
+                    bytes.Equals(sameBytes) && bytes.GetHashCode() == sameBytes.GetHashCode(),
+                    bytes.Equals(otherBytes),
+                    utc.Equals(sameUtc) && utc.GetHashCode() == sameUtc.GetHashCode(),
+                    utc.Equals(local));
+            })
+        .TheTest
+        .ShouldPass<BytesAndDatesOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("equal byte arrays are the same key", outcome.SameBytesEqual);
+            because.ItsTrue("different byte arrays are different keys", !outcome.OtherBytesEqual);
+            because.ItsTrue("the same UTC instant is the same key", outcome.SameUtcEqual);
+            because.ItsTrue("the same ticks as Local is a different key", !outcome.UtcEqualsLocal);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void KeyUntypedResultsByType()
+    {
+        When.A<QueryCache>("is asked for the same filter against the same source for two types",
+            () => new QueryCache(),
+            (cache) =>
+            {
+                RecordingQuerySource source = new RecordingQuerySource();
+                QueryFilter filter = QueryFilter.Where("Name").Contains("alice");
+                string customers = Types(cache.Results(typeof(TestCacheable), source, filter));
+                string others = Types(cache.Results(typeof(OtherCacheable), source, QueryFilter.Where("Name").Contains("alice")));
+                string customersAgain = Types(cache.Results(typeof(TestCacheable), source, QueryFilter.Where("Name").Contains("alice")));
+                return new TypedKeyOutcome(customers, others, customersAgain, source.Queries);
+            })
+        .TheTest
+        .ShouldPass<TypedKeyOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the first type gets its own rows", outcome.First == nameof(TestCacheable));
+            because.ItsTrue("the second type gets its own rows, not the first type's cached rows", outcome.Second == nameof(OtherCacheable));
+            because.ItsTrue("repeating the first type returns its rows", outcome.FirstAgain == nameof(TestCacheable));
+            because.ItsTrue("each type queried the source once", outcome.Queries == 2);
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static string Types(IEnumerable<object> rows)
+    {
+        return string.Join(",", rows.Select(row => row.GetType().Name));
+    }
+
+    private static string Names(IEnumerable<TestCacheable> rows)
+    {
+        return string.Join(",", rows.Select(row => row.Name));
+    }
+
+    /// <summary>
+    /// Answers a Name-contains query (the LIKE value arrives as %name%) or a Name IN query, binding the IN list from
+    /// InComparison.Values the way ParameterBuilder does, from a fixed set of people and counts how often it was asked.
+    /// </summary>
+    private sealed class RecordingQuerySource : IQueryFilterable
+    {
+        private static readonly string[] People = { "alice", "bob" };
+
+        public int Queries { get; private set; }
+
+        public IEnumerable<object> Query(Type pocoType, IQueryFilter query)
+        {
+            if (pocoType == typeof(OtherCacheable))
+            {
+                return Query<OtherCacheable>(query);
+            }
+            return Query<TestCacheable>(query);
+        }
+
+        public IEnumerable<T> Query<T>(IQueryFilter query) where T : class, new()
+        {
+            Queries++;
+            IParameterInfo parameter = ((QueryFilter)query).Parameters[0];
+            if (parameter is InComparison inComparison)
+            {
+                HashSet<string> bound = inComparison.Values.Select(value => (string)value).ToHashSet();
+                return People.Where(bound.Contains)
+                    .Select(name => Row<T>(name))
+                    .ToList();
+            }
+            string wanted = ((string)parameter.Value!).Trim('%');
+            return People.Where(name => name.Contains(wanted, StringComparison.Ordinal))
+                .Select(name => Row<T>(name))
+                .ToList();
+        }
+    }
+
+    private static T Row<T>(string name) where T : class, new()
+    {
+        T row = new T();
+        if (row is TestCacheable cacheable)
+        {
+            cacheable.Name = name;
+            cacheable.Value = name;
+        }
+        return row;
+    }
+
+    /// <summary>
+    /// A second result type, standing for another table queried with the same filter.
+    /// </summary>
+    private sealed class OtherCacheable : TestCacheable
+    {
+    }
+
     private static bool WaitFor(Func<bool> condition)
     {
         return SpinWait.SpinUntil(condition, 5000);
@@ -589,6 +816,16 @@ public class CachingShould : UnitTestMenuContainer
     private sealed record ListenerRestartOutcome(bool Indexed, bool ListenerRan, bool ListenerOnGroomerThread, bool StopFromGroomer, bool OneGroomerAfterRestart, bool RestartedGroomerEvicted, bool Stopped, int GroomersAfterStop);
 
     private sealed record SelfStopOutcome(bool Indexed, bool ListenerRan, bool StopFromGroomer, bool GroomerExited, bool StopAfterwards);
+
+    private sealed record TypedKeyOutcome(string First, string Second, string FirstAgain, int Queries);
+
+    private sealed record BoundInListOutcome(string First, string Bob, int Queries, bool ReplacedKeysOnNewValues);
+
+    private sealed record BytesAndDatesOutcome(bool SameBytesEqual, bool OtherBytesEqual, bool SameUtcEqual, bool UtcEqualsLocal);
+
+    private sealed record ParameterValueKeyOutcome(string Alice, string Bob, string AliceAgain, int TypedQueries, string UntypedAlice, string UntypedBob, int UntypedQueries);
+
+    private sealed record QueryContextEqualityOutcome(bool SameValueEqual, bool DifferentValueEqual, bool IntEqualsLong, bool SameInListEqual, bool DifferentInListEqual, bool OtherSourceEqual);
 
     private sealed record OnDemandGroomOutcome(bool Indexed, bool Stopped, int EvictionsBeforeGroom, int EvictionsAfterGroom);
 }
