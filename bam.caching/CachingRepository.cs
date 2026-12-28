@@ -901,8 +901,7 @@ namespace Bam.Caching
         private T DelegateOrThrow<T>(string methodName, params object[] parameters)
         {
             Args.ThrowIfNull(SourceRepository, "SourceRepository");
-            if (SourceRepository is DaoRepository ||
-                SourceRepository is MongoRepository)
+            if (SourceRepository is IQueryFilterable)
             {
                 return SourceRepository.Invoke<T>(methodName, parameters);
             }
@@ -915,8 +914,7 @@ namespace Bam.Caching
         private T DelegateGenericOrThrow<T, TArg>(string methodName, params object[] parameters)
         {
             Args.ThrowIfNull(SourceRepository, "SourceRepository");
-            if (SourceRepository is DaoRepository || 
-                SourceRepository is MongoRepository)
+            if (SourceRepository is IQueryFilterable)
             {
                 return SourceRepository.InvokeGeneric<T, TArg>(methodName, parameters);
             }
