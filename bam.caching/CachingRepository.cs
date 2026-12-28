@@ -898,11 +898,19 @@ namespace Bam.Caching
             }
         }
 
+        /// <summary>
+        /// Whether queries can be passed on to the specified source: it implements <see cref="IQueryFilterable"/> (as
+        /// DaoRepository and MongoRepository do) and is not a <see cref="CachingRepository"/>, so caches don't stack.
+        /// </summary>
+        private static bool IsDelegatableSource(IRepository source)
+        {
+            return source is IQueryFilterable && source is not CachingRepository;
+        }
+
         private T DelegateOrThrow<T>(string methodName, params object[] parameters)
         {
             Args.ThrowIfNull(SourceRepository, "SourceRepository");
-            if (SourceRepository is DaoRepository ||
-                SourceRepository is MongoRepository)
+            if (IsDelegatableSource(SourceRepository))
             {
                 return SourceRepository.Invoke<T>(methodName, parameters);
             }
@@ -915,8 +923,7 @@ namespace Bam.Caching
         private T DelegateGenericOrThrow<T, TArg>(string methodName, params object[] parameters)
         {
             Args.ThrowIfNull(SourceRepository, "SourceRepository");
-            if (SourceRepository is DaoRepository || 
-                SourceRepository is MongoRepository)
+            if (IsDelegatableSource(SourceRepository))
             {
                 return SourceRepository.InvokeGeneric<T, TArg>(methodName, parameters);
             }

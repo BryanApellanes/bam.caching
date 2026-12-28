@@ -45,7 +45,7 @@ The library also includes file caching infrastructure (`FileCache`, `TextFileCac
 
 ### Project References
 - `bam.base` -- `Loggable`, `ILogger`, `Log`, `Args`, extension methods, `VerbosityAttribute`, reflection utilities
-- `bam.data.repositories` -- `Repository`, `IRepository`, `IMetaProvider`, `Meta`, `IQueryFilterable`, `IQueryFilter`, `DaoRepository`, `MongoRepository`
+- `bam.data.repositories` -- `Repository`, `IRepository`, `IMetaProvider`, `Meta`, `IQueryFilterable`, `IQueryFilter`, `DaoRepository`
 - `bam.data` -- `SortOrder`, `DataExtensions`, `QueryFilter`, `IQueryFilter`
 - `bam.javascript` -- `MinifyResult` for JavaScript minification in `JsFileCache`
 
@@ -142,6 +142,6 @@ users = queryCache.Reload(repository, new QueryFilter("IsActive", true));
 - **Extensions class is empty**: `Caching/Extensions.cs` contains an empty class body with no extension methods.
 - **Delete is not supported on CachingRepository**: `Delete` operations throw `DeleteNotSupportedException` by design. Callers must access `CachingRepository.SourceRepository.Delete` directly.
 - **Javascript folder excluded**: The `Javascript\` subfolder is excluded from compilation in the .csproj, though `JsFileCache` still references `Bam.Javascript.MinifyResult` via the `bam.javascript` project reference.
-- **CachingRepository only supports DaoRepository and MongoRepository**: The `DelegateOrThrow` method explicitly checks for these two types and throws `UnsupportedRepositoryTypeException` for any other `IRepository` implementation.
+- **CachingRepository only delegates queries to an `IQueryFilterable` source**: `DelegateOrThrow` passes Query and RetrieveAll calls on to a source repository that implements `IQueryFilterable` (`DaoRepository`, and `MongoRepository` from bam.data.repositories.mongo) and is not itself a `CachingRepository` (caches don't stack), and throws `UnsupportedRepositoryTypeException` for any other `IRepository` implementation. It checks the interface rather than naming the types so bam.caching doesn't depend on MongoDB.Driver (bamtk#587).
 - **Thread.Abort in StopGrooming**: The `Cache.StopGrooming` method calls `Thread.Abort()`, which is not supported in .NET Core/.NET 5+ and will throw `PlatformNotSupportedException` at runtime.
 - **CacheAsync typo**: The method `CacheAysync` (in `CachingRepository`) has a misspelling in its name.
