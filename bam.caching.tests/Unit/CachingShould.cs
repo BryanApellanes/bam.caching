@@ -784,6 +784,80 @@ public class CachingShould : UnitTestMenuContainer
         .UnlessItFailed();
     }
 
+    [UnitTest]
+    public void DelegateGenericQueriesToAnyQueryFilterableSource()
+    {
+        When.A<Repository>("is a query-filterable source asked for a generic QueryFilter query through a CachingRepository",
+            () =>
+            {
+                Repository source = Substitute.For<Repository, IQueryFilterable>();
+                source.Query<TestCacheable>(Arg.Any<IQueryFilter>()).Returns(new List<TestCacheable>
+                {
+                    new TestCacheable { Name = "alice", Value = "a" }
+                });
+                return source;
+            },
+            (source) =>
+            {
+                CachingRepository caching = new CachingRepository(source);
+                List<TestCacheable> found = caching.Query<TestCacheable>(QueryFilter.Where("Name").Contains("alice")).ToList();
+                return new DelegationOutcome(found.Count, found.FirstOrDefault()?.Name);
+            })
+        .TheTest
+        .ShouldPass<DelegationOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the generic query reached the source", outcome.Count == 1);
+            because.ItsTrue("the source's row came back", outcome.Name == "alice");
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseToDelegateGenericQueriesToASourceThatIsNotQueryFilterable()
+    {
+        When.A<Repository>("is a source that is not IQueryFilterable asked for a generic QueryFilter query",
+            () => Substitute.For<Repository>(),
+            (source) => GenericRefusal(new CachingRepository(source)))
+        .TheTest
+        .ShouldPass<RefusalOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the query failed", outcome.Threw);
+            because.ItsTrue("it failed with UnsupportedRepositoryTypeException", outcome.ExceptionName == nameof(UnsupportedRepositoryTypeException));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    [UnitTest]
+    public void RefuseToDelegateQueriesToAnotherCachingRepository()
+    {
+        When.A<Repository>("is a query-filterable source wrapped by one CachingRepository, which is wrapped by another",
+            () => Substitute.For<Repository, IQueryFilterable>(),
+            (source) => GenericRefusal(new CachingRepository(new CachingRepository(source))))
+        .TheTest
+        .ShouldPass<RefusalOutcome>((because, _, outcome) =>
+        {
+            because.ItsTrue("the outer cache refused to delegate", outcome.Threw);
+            because.ItsTrue("it failed with UnsupportedRepositoryTypeException", outcome.ExceptionName == nameof(UnsupportedRepositoryTypeException));
+        })
+        .SoBeHappy()
+        .UnlessItFailed();
+    }
+
+    private static RefusalOutcome GenericRefusal(CachingRepository caching)
+    {
+        try
+        {
+            caching.Query<TestCacheable>(QueryFilter.Where("Name").Contains("alice")).ToList();
+            return new RefusalOutcome(false, string.Empty);
+        }
+        catch (UnsupportedRepositoryTypeException ex)
+        {
+            return new RefusalOutcome(true, ex.GetType().Name);
+        }
+    }
+
     private static string Types(IEnumerable<object> rows)
     {
         return string.Join(",", rows.Select(row => row.GetType().Name));
